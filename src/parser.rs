@@ -46,6 +46,15 @@ fn dot_identifier(input: &str) -> IResult<&str, String> {
     )(input)
 }
 
+/// Calisma zamaninin hazir tiplerine yapilan cagri adi: `Util.now`, `Console.read`.
+/// Baska buyuk harfli adlar (`Ad.trim()`) bir degiskende metot cagrisidir ve parse_atom'da
+/// MethodCall olarak ayristirilir; boylece taint analizi lekeyi alicidan izleyebilir.
+fn runtime_call_name(input: &str) -> IResult<&str, String> {
+    verify(dot_identifier, |s: &String| {
+        matches!(s.split('.').next(), Some("Console" | "DB" | "Util" | "HTTP"))
+    })(input)
+}
+
 fn path_identifier(input: &str) -> IResult<&str, String> {
     map(
         recognize(tuple((identifier, many1(preceded(tag("::"), identifier))))),
@@ -188,7 +197,7 @@ fn parse_spawn(input: &str) -> IResult<&str, Expr> {
 fn parse_call_expr(input: &str) -> IResult<&str, Expr> {
     map(tuple((
         opt(ws(kw("call"))), 
-        alt((path_identifier, dot_identifier, identifier)), 
+        alt((path_identifier, runtime_call_name, identifier)), 
         ws(char('(')), 
         separated_list0(ws(char(',')), parse_expr), 
         ws(char(')'))
