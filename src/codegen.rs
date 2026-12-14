@@ -1,9 +1,14 @@
 use crate::ast::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct Codegen { 
     indent_level: usize,
     pure_functions: HashSet<String>,
+    /// nondet fonksiyonlarin cagirdigi fonksiyonlar (yalin adlar)
+    async_calls: HashMap<String, HashSet<String>>,
+    /// Kendini (dolayli ya da dogrudan) cagiran nondet fonksiyonlar: async fn ozyinelemesi
+    /// Rust'ta kutulama ister (E0733), bu yuzden bu cagrilar `Box::pin(...)` ile yazilir.
+    recursive_async: HashSet<String>,
     is_current_func_pure: bool,
     is_current_func_result: bool,
     /// Scope bloğu içinde miyiz? (spawn → _zet_handles.push)
@@ -22,6 +27,8 @@ impl Codegen {
         Self { 
             indent_level: 0,
             pure_functions: HashSet::new(),
+            async_calls: HashMap::new(),
+            recursive_async: HashSet::new(),
             is_current_func_pure: false,
             is_current_func_result: false,
             in_scope: false,
@@ -144,6 +151,25 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
 "#.to_string()
     }
 
+    /// nondet -> nondet cagri grafiginde kendine ulasabilen fonksiyonlar.
+    fn find_recursive_async(&mut self) {
+        for start in self.async_calls.keys() {
+            let mut seen = HashSet::new();
+            let mut stack: Vec<&String> = self.async_calls[start].iter().collect();
+            while let Some(f) = stack.pop() {
+                if f == start {
+                    self.recursive_async.insert(start.clone());
+                    break;
+                }
+                if seen.insert(f) {
+                    if let Some(next) = self.async_calls.get(f) {
+                        stack.extend(next.iter());
+                    }
+                }
+            }
+        }
+    }
+
     fn collect_metadata(&mut self, items: &Vec<TopLevel>, module_path: Vec<String>) {
         for item in items {
             match item {
@@ -159,6 +185,10 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
 
                     if let Purity::Deterministic = func.purity {
                         self.pure_functions.insert(func.name.clone());
+                    } else {
+                        let mut calls = HashSet::new();
+                        collect_calls_block(&func.body, &mut calls);
+                        self.async_calls.entry(func.name.clone()).or_default().extend(calls);
                     }
                     
                     for attr in &func.attributes {
@@ -186,8 +216,11 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
 
     pub fn generate(&mut self, toplevels: &Vec<TopLevel>) -> String {
         self.pure_functions.clear();
+        self.async_calls.clear();
+        self.recursive_async.clear();
         self.routes.clear();
         self.collect_metadata(toplevels, Vec::new());
+        self.find_recursive_async();
 
         let mut code = self.get_runtime_preamble();
         
@@ -666,7 +699,12 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
                     Some((ty, f)) if matches!(ty, "Console" | "DB" | "Util" | "HTTP") => format!("{}::{}", ty, f),
                     _ => n.clone(),
                 };
-                format!("{}({}){}", rust_name, a.iter().map(|x| self.generate_expr_owned(x)).collect::<Vec<_>>().join(", "), await_suffix)
+                let call = format!("{}({})", rust_name, a.iter().map(|x| self.generate_expr_owned(x)).collect::<Vec<_>>().join(", "));
+                if self.recursive_async.contains(func_name_only) {
+                    // async fn ozyinelemesi kutulama ister (E0733)
+                    return format!("Box::pin({}).await", call);
+                }
+                format!("{}{}", call, await_suffix)
             },
             Expr::InlineRust(code) => {
                 code.clone()
@@ -710,5 +748,76 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
             AssignOp::DivAssign => "/=",
             AssignOp::ModAssign => "%=",
         }
+    }
+}
+
+// ─── Cagri grafigi (async ozyineleme icin) ─────────────────────
+
+fn collect_calls_block(block: &Block, out: &mut HashSet<String>) {
+    for stmt in &block.statements {
+        collect_calls_stmt(stmt, out);
+    }
+}
+
+fn collect_calls_stmt(stmt: &Statement, out: &mut HashSet<String>) {
+    match stmt {
+        Statement::Let(l) => collect_calls_expr(&l.value, out),
+        Statement::Const { value, .. } | Statement::Assign { value, .. } => collect_calls_expr(value, out),
+        Statement::IndexAssign { index, value, .. } => {
+            collect_calls_expr(index, out);
+            collect_calls_expr(value, out);
+        }
+        Statement::Match { expr, arms } => {
+            collect_calls_expr(expr, out);
+            for arm in arms { collect_calls_block(&arm.body, out); }
+        }
+        Statement::If { condition, then_block, else_block } => {
+            collect_calls_expr(condition, out);
+            collect_calls_block(then_block, out);
+            if let Some(b) = else_block { collect_calls_block(b, out); }
+        }
+        Statement::While { condition, body } => {
+            collect_calls_expr(condition, out);
+            collect_calls_block(body, out);
+        }
+        Statement::For { start, end, step, body, .. } => {
+            collect_calls_expr(start, out);
+            collect_calls_expr(end, out);
+            if let Some(s) = step { collect_calls_expr(s, out); }
+            collect_calls_block(body, out);
+        }
+        Statement::ScopeBlock { body, .. } => collect_calls_block(body, out),
+        Statement::ValidateBlock { on_fail, success_scope, .. } => {
+            collect_calls_block(success_scope, out);
+            collect_calls_block(on_fail, out);
+        }
+        Statement::ExprStmt(e) | Statement::Return(Some(e)) => collect_calls_expr(e, out),
+        Statement::Return(None) | Statement::Break | Statement::Continue => {}
+    }
+}
+
+fn collect_calls_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Call(name, args, _) => {
+            out.insert(name.split("::").last().unwrap_or(name).to_string());
+            for a in args { collect_calls_expr(a, out); }
+        }
+        Expr::Identifier(_) | Expr::Literal(_) | Expr::InlineRust(_) => {}
+        Expr::Binary(l, _, r) | Expr::Index(l, r) | Expr::Catch(l, r) => {
+            collect_calls_expr(l, out);
+            collect_calls_expr(r, out);
+        }
+        Expr::Unary(_, e) | Expr::Spawn(e) | Expr::Await(e) | Expr::JsonField(e, _)
+        | Expr::TupleIndex(e, _) | Expr::FieldAccess(e, _) | Expr::Try(e) => collect_calls_expr(e, out),
+        Expr::Infra(call) => for a in &call.args { collect_calls_expr(a, out); },
+        Expr::ArrayLiteral(items) | Expr::TupleLiteral(items) => for e in items { collect_calls_expr(e, out); },
+        Expr::Interpolation(parts) => for p in parts {
+            if let InterpolPart::Expr(e) = p { collect_calls_expr(e, out); }
+        },
+        Expr::MethodCall(obj, _, args) => {
+            collect_calls_expr(obj, out);
+            for a in args { collect_calls_expr(a, out); }
+        }
+        Expr::StructLiteral(_, fields) => for (_, e) in fields { collect_calls_expr(e, out); },
     }
 }
