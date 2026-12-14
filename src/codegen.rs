@@ -711,7 +711,8 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
             },
             Expr::Spawn(e) => {
                 if self.in_scope {
-                    format!("_zet_handles.push(tokio::spawn(async move {{ {} }}))", self.generate_expr(e))
+                    // _zet_handles JoinHandle<()> tutar: deger donduren fonksiyonun sonucu atilir (E0308).
+                    format!("_zet_handles.push(tokio::spawn(async move {{ let _ = {}; }}))", self.generate_expr(e))
                 } else {
                     format!("tokio::spawn(async move {{ {} }})", self.generate_expr(e))
                 }
