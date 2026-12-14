@@ -267,11 +267,13 @@ fn parse_primary(input: &str) -> IResult<&str, Expr> {
     alt((
         parse_inline_rust,
         parse_input_expr,
+        // `call X.y() { timeout: N }`, duz cagridan once denenmeli: yoksa parse_call_expr
+        // `call X.y()` kismini alir ve `{ timeout... }` artakalir.
+        parse_infra_expr,
         parse_call_expr,  
         parse_struct_literal,
         parse_array_literal,
         parse_json_field,
-        parse_infra_expr,
         parse_spawn,
         parse_print,
         parse_string_expr,
