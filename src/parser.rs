@@ -46,6 +46,15 @@ fn dot_identifier(input: &str) -> IResult<&str, String> {
     )(input)
 }
 
+/// Calisma zamaninin hazir tiplerine yapilan cagri adi: `Util.now`, `Console.read`.
+/// Baska buyuk harfli adlar (`Ad.trim()`) bir degiskende metot cagrisidir ve parse_atom'da
+/// MethodCall olarak ayristirilir; boylece taint analizi lekeyi alicidan izleyebilir.
+fn runtime_call_name(input: &str) -> IResult<&str, String> {
+    verify(dot_identifier, |s: &String| {
+        matches!(s.split('.').next(), Some("Console" | "DB" | "Util" | "HTTP"))
+    })(input)
+}
+
 fn path_identifier(input: &str) -> IResult<&str, String> {
     map(
         recognize(tuple((identifier, many1(preceded(tag("::"), identifier))))),
@@ -188,7 +197,7 @@ fn parse_spawn(input: &str) -> IResult<&str, Expr> {
 fn parse_call_expr(input: &str) -> IResult<&str, Expr> {
     map(tuple((
         opt(ws(kw("call"))), 
-        alt((path_identifier, dot_identifier, identifier)), 
+        alt((path_identifier, runtime_call_name, identifier)), 
         ws(char('(')), 
         separated_list0(ws(char(',')), parse_expr), 
         ws(char(')'))
@@ -267,11 +276,13 @@ fn parse_primary(input: &str) -> IResult<&str, Expr> {
     alt((
         parse_inline_rust,
         parse_input_expr,
+        // `call X.y() { timeout: N }`, duz cagridan once denenmeli: yoksa parse_call_expr
+        // `call X.y()` kismini alir ve `{ timeout... }` artakalir.
+        parse_infra_expr,
         parse_call_expr,  
         parse_struct_literal,
         parse_array_literal,
         parse_json_field,
-        parse_infra_expr,
         parse_spawn,
         parse_print,
         parse_string_expr,
@@ -614,7 +625,7 @@ fn parse_validate(input: &str) -> IResult<&str, Statement> {
     |(_, t, _, _, _, _, s, _, _)| Statement::ValidateBlock { target: t, schema: "Schema".to_string(), on_fail: Box::new(Block{statements:vec![]}), success_scope: Box::new(Block { statements: s }) })(input)
 }
 
-fn parse_statement(input: &str) -> IResult<&str, Statement> {
+pub fn parse_statement(input: &str) -> IResult<&str, Statement> {
     alt((parse_let, parse_const, parse_if, parse_while, parse_for, parse_scope, parse_validate, parse_match, parse_break, parse_continue, parse_index_assign, parse_assign, parse_return, map(terminated(parse_expr, opt(ws(char(';')))), |e| Statement::ExprStmt(e))))(input)
 }
 
@@ -700,7 +711,7 @@ fn parse_import_def(input: &str) -> IResult<&str, Vec<String>> {
     )), |(_, path)| path)(input)
 }
 
-fn parse_top_level(input: &str) -> IResult<&str, TopLevel> {
+pub fn parse_top_level(input: &str) -> IResult<&str, TopLevel> {
     alt((
         map(parse_function, TopLevel::Function),
         map(parse_struct_def, TopLevel::Struct),

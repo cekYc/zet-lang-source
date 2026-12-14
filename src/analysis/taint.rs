@@ -176,6 +176,8 @@ impl<'a> TaintAnalyzer<'a> {
                 }
                 false
             },
+            // `call Console.read(..) { timeout: N }` de ayni kaynaktir.
+            Expr::Infra(call) => TAINTED_SOURCES.contains(&format!("{}.{}", call.service, call.method).as_str()),
             _ => false,
         }
     }
