@@ -515,6 +515,31 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
         }
     }
 
+    /// Yer ifadesi (`m[1]`, `p.x`, `t.0`, `m[1][0]`): Rust'ta oldugu gibi, kopyalamadan.
+    fn generate_place(&self, expr: &Expr) -> String {
+        match expr {
+            Expr::Index(arr, idx) => format!("{}[({} as usize)]", self.generate_place(arr), self.generate_expr(idx)),
+            Expr::FieldAccess(obj, field) => format!("{}.{}", self.generate_place(obj), field),
+            Expr::TupleIndex(obj, idx) => format!("{}.{}", self.generate_place(obj), idx),
+            _ => self.generate_expr(expr),
+        }
+    }
+
+    /// Deger olarak kullanilan yer ifadesi. Rust dizi elemanindan tasimaya izin vermez
+    /// (E0507: `let s = m[1]`, `m` String ya da dizi dizisi), bu yuzden indeksli erisim
+    /// iceren yerler kopyalanir. Yerel degiskenden alan okumak (`p.ad`) eskisi gibi kalir.
+    fn generate_place_value(&self, expr: &Expr) -> String {
+        fn has_index(e: &Expr) -> bool {
+            match e {
+                Expr::Index(..) => true,
+                Expr::FieldAccess(obj, _) | Expr::TupleIndex(obj, _) => has_index(obj),
+                _ => false,
+            }
+        }
+        let place = self.generate_place(expr);
+        if has_index(expr) { format!("{}.clone()", place) } else { place }
+    }
+
     fn generate_expr(&self, expr: &Expr) -> String {
         match expr {
             Expr::Identifier(s) => s.clone(),
@@ -579,27 +604,22 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
                 let elems: Vec<String> = elements.iter().map(|e| self.generate_expr(e)).collect();
                 format!("vec![{}]", elems.join(", "))
             },
-            Expr::Index(arr, idx) => {
-                format!("{}[({} as usize)]", self.generate_expr(arr), self.generate_expr(idx))
-            }
+            Expr::Index(..) => self.generate_place_value(expr),
             Expr::MethodCall(obj, method, args) => {
                 let args_str = args.iter().map(|a| self.generate_expr(a)).collect::<Vec<_>>().join(", ");
-                format!("{}.{}({})", self.generate_expr(obj), method, args_str)
+                // Metot alicisi bir yer olarak kalir: `m[1].push(x)` dizinin icindeki elemani degistirir.
+                format!("{}.{}({})", self.generate_place(obj), method, args_str)
             },
             Expr::StructLiteral(name, fields) => {
                 let fields_str = fields.iter().map(|(k, v)| format!("{}: {}", k, self.generate_expr(v))).collect::<Vec<_>>().join(", ");
                 format!("{} {{ {} }}", name.replace(".", "::"), fields_str)
             },
-            Expr::FieldAccess(obj, field) => {
-                format!("{}.{}", self.generate_expr(obj), field)
-            },
+            Expr::FieldAccess(..) => self.generate_place_value(expr),
             Expr::TupleLiteral(elements) => {
                 let elems: Vec<String> = elements.iter().map(|e| self.generate_expr(e)).collect();
                 format!("({})", elems.join(", "))
             },
-            Expr::TupleIndex(expr, idx) => {
-                format!("{}.{}", self.generate_expr(expr), idx)
-            },
+            Expr::TupleIndex(..) => self.generate_place_value(expr),
             Expr::Binary(left, op, right) => {
                 match op {
                     BinaryOp::Add => format!("{}.z_add({})", self.generate_expr_owned(left), self.generate_expr_owned(right)),
