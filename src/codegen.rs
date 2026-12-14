@@ -1,6 +1,10 @@
 use crate::ast::*;
 use std::collections::{HashMap, HashSet};
 
+/// Belirlilik analizinin saf saydigi (det fonksiyonlarda serbest, `call` ile cagrilamaz)
+/// hazir cagrilar. Rust'ta da senkron fonksiyonlardir: det fonksiyonlar async degildir.
+const SYNC_RUNTIME_CALLS: &[&str] = &["Util.to_float", "DB.log"];
+
 pub struct Codegen { 
     indent_level: usize,
     pure_functions: HashSet<String>,
@@ -84,7 +88,7 @@ impl Console {
 
 struct DB;
 impl DB {
-    async fn log(msg: String) {
+    fn log(msg: String) {
         println!("  {}[LOG] {}{}", GREEN, msg, RESET);
     }
 }
@@ -94,7 +98,7 @@ impl Util {
     #[inline(always)]
     async fn to_int(s: String) -> i64 { s.trim().parse::<i64>().unwrap_or(0) }
     #[inline(always)]
-    async fn to_float(s: String) -> f64 { s.trim().parse::<f64>().unwrap_or(0.0) }
+    fn to_float(s: String) -> f64 { s.trim().parse::<f64>().unwrap_or(0.0) }
     #[inline(always)]
     async fn now() -> i64 {
         ::std::time::SystemTime::now()
@@ -625,7 +629,10 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
                 }
             },
             Expr::Infra(call) => {
-                format!("tokio::time::timeout(Duration::from_millis({}), {}::{}({})).await.unwrap()", call.config.timeout_ms, call.service, call.method, call.args.iter().map(|a| self.generate_expr_as_string(a)).collect::<Vec<_>>().join(", "))
+                let target = format!("{}::{}({})", call.service, call.method, call.args.iter().map(|a| self.generate_expr_as_string(a)).collect::<Vec<_>>().join(", "));
+                // timeout bir Future ister; senkron hazir cagrilar bir async bloga sarilir.
+                let future = if SYNC_RUNTIME_CALLS.contains(&format!("{}.{}", call.service, call.method).as_str()) { format!("async move {{ {} }}", target) } else { target };
+                format!("tokio::time::timeout(Duration::from_millis({}), {}).await.unwrap()", call.config.timeout_ms, future)
             },
             Expr::JsonField(source, key) => {
                 format!(
@@ -693,7 +700,7 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
                     return format!("Err({}.to_string())", self.generate_expr(&a[0]));
                 }
                 let func_name_only = n.split("::").last().unwrap_or(n);
-                let await_suffix = if self.pure_functions.contains(func_name_only) { "" } else { ".await" };
+                let await_suffix = if self.pure_functions.contains(func_name_only) || SYNC_RUNTIME_CALLS.contains(&n.as_str()) { "" } else { ".await" };
                 // `Util.now()` gibi hazir tip cagrilari Rust'ta iliskili fonksiyondur: `Util::now()`.
                 let rust_name = match n.split_once('.') {
                     Some((ty, f)) if matches!(ty, "Console" | "DB" | "Util" | "HTTP") => format!("{}::{}", ty, f),
