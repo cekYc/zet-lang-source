@@ -614,7 +614,7 @@ fn parse_validate(input: &str) -> IResult<&str, Statement> {
     |(_, t, _, _, _, _, s, _, _)| Statement::ValidateBlock { target: t, schema: "Schema".to_string(), on_fail: Box::new(Block{statements:vec![]}), success_scope: Box::new(Block { statements: s }) })(input)
 }
 
-fn parse_statement(input: &str) -> IResult<&str, Statement> {
+pub fn parse_statement(input: &str) -> IResult<&str, Statement> {
     alt((parse_let, parse_const, parse_if, parse_while, parse_for, parse_scope, parse_validate, parse_match, parse_break, parse_continue, parse_index_assign, parse_assign, parse_return, map(terminated(parse_expr, opt(ws(char(';')))), |e| Statement::ExprStmt(e))))(input)
 }
 
@@ -700,7 +700,7 @@ fn parse_import_def(input: &str) -> IResult<&str, Vec<String>> {
     )), |(_, path)| path)(input)
 }
 
-fn parse_top_level(input: &str) -> IResult<&str, TopLevel> {
+pub fn parse_top_level(input: &str) -> IResult<&str, TopLevel> {
     alt((
         map(parse_function, TopLevel::Function),
         map(parse_struct_def, TopLevel::Struct),
