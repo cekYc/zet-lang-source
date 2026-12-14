@@ -641,7 +641,12 @@ impl<'a> ZetMul<i64> for &'a str { type Output = String; fn z_mul(self, rhs: i64
                 }
                 let func_name_only = n.split("::").last().unwrap_or(n);
                 let await_suffix = if self.pure_functions.contains(func_name_only) { "" } else { ".await" };
-                format!("{}({}){}", n, a.iter().map(|x| self.generate_expr_owned(x)).collect::<Vec<_>>().join(", "), await_suffix)
+                // `Util.now()` gibi hazir tip cagrilari Rust'ta iliskili fonksiyondur: `Util::now()`.
+                let rust_name = match n.split_once('.') {
+                    Some((ty, f)) if matches!(ty, "Console" | "DB" | "Util" | "HTTP") => format!("{}::{}", ty, f),
+                    _ => n.clone(),
+                };
+                format!("{}({}){}", rust_name, a.iter().map(|x| self.generate_expr_owned(x)).collect::<Vec<_>>().join(", "), await_suffix)
             },
             Expr::InlineRust(code) => {
                 code.clone()
